@@ -344,7 +344,7 @@ typedef struct FxParticle {
 } FxParticle;
 
 enum {
-    FX_MAX_PARTICLES          = 420,
+    FX_MAX_PARTICLES          = 800,
     FX_PARTICLE_STRIDE_FLOATS = 9,   /* x,y,vx,vy,r,hue,a,phase,phase_speed */
 };
 
@@ -426,8 +426,8 @@ static void particles_reset(void) {
     recompute_influence();
 
     const float area_mpx = ((float)g_width * (float)g_height) / 1000000.0f;
-    const float density  = (g_width < 768) ? 95.0f : 170.0f;
-    const int   extra    = (g_width < 768) ? 40    : 90;
+    const float density  = (g_width < 768) ? 150.0f : 300.0f;
+    const int   extra    = (g_width < 768) ? 80    : 180;
     int count = (int)(area_mpx * density) + extra;
     if (count > FX_MAX_PARTICLES) count = FX_MAX_PARTICLES;
     if (count < 12)               count = 12;

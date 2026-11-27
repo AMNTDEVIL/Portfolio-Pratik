@@ -376,6 +376,7 @@ let M = null;
 function sizeCanvas(resizeWasm) {
   W = innerWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 2);
   cv.width = W * dpr; cv.height = H * dpr;
+  cv.style.width = W + "px"; cv.style.height = H + "px";
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (resizeWasm && M) M._portfoliofx_resize(W, H, dpr);
 }
@@ -388,7 +389,8 @@ function initWasm(mod) {
   M._portfoliofx_set_is_touch(touch ? 1 : 0);
   M._domanim_init(fxEls.length, seed);
   M._unified_sim_init(W, H, seed);
-  addEventListener("resize", () => sizeCanvas(true));
+  addEventListener("resize", () => sizeCanvas(true), { passive: true });
+addEventListener("orientationchange", () => setTimeout(() => sizeCanvas(true), 200), { passive: true });
   status.textContent = `WASM engine running · ${M._portfoliofx_get_particle_count()} particles`;
   status.classList.add("ok");
 }
@@ -438,6 +440,17 @@ function frameLoop(now) {
   requestAnimationFrame(frameLoop);
   spriteTick(now);
   if (!M || reduce) return;
+  // iOS Safari resizes a position:fixed canvas when the address bar
+  // shows/hides without firing `resize`, stranding the backing store at
+  // the old size. Keep it synced to the element's actual CSS box each frame.
+  const cw = cv.clientWidth, ch = cv.clientHeight;
+  if (cw && ch && (cw !== W || ch !== H)) {
+    W = cw; H = ch;
+    dpr = Math.min(devicePixelRatio || 1, 2);
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    M._portfoliofx_resize(W, H, dpr);
+  }
   const t = (now - t0) / 1000, dt = Math.min((now - prev) / 1000, 0.05);
   prev = now;
 
