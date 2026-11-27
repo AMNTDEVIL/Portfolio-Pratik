@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>C-WASM Engine: Stress Test</title>
+    <style>
+        :root { --bg: #030712; --card: #111827; --accent: #06b6d4; }
+        body { margin: 0; background: var(--bg); display: flex; height: 100vh; color: #fff; font-family: sans-serif; overflow: hidden; }
+        #canvas-container { flex: 1; position: relative; background-image: url('benchmark-assets/portfolio_bg_sky_water.svg'); background-size: cover; background-position: center; }
+        #sim-canvas, #three-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+        #ui { position: absolute; top: 0; right: 0; width: 320px; padding: 20px; background: var(--card); border-left: 1px solid #333; z-index: 10; display: flex; flex-direction: column; gap: 10px; }
+        .btn { width: 100%; padding: 12px; background: var(--accent); border: none; cursor: pointer; font-weight: bold; border-radius: 4px; transition: opacity 0.2s; }
+        .btn:hover { opacity: 0.9; }
+        .metric { display: flex; justify-content: space-between; font-family: monospace; font-size: 0.9rem; padding: 5px 0; border-bottom: 1px solid #222; }
+        h1 { font-size: 1.2rem; margin: 0 0 10px 0; color: var(--accent); }
+    </style>
+</head>
+<body>
+    <div id="canvas-container">
+        <canvas id="sim-canvas"></canvas>
+        <canvas id="three-canvas"></canvas>
+    </div>
+    <div id="ui">
+        <h1>C-WASM STRESS TEST</h1>
+        <div class="metric"><span>Particles</span><span id="p-count">0</span></div>
+        <div class="metric"><span>Fish (Dots)</span><span id="f-count">2000</span></div>
+        <div class="metric"><span>Phoenix Clones</span><span id="phoenix-count">1</span></div>
+        <div class="metric"><span>FPS</span><span id="fps">0</span></div>
+        <button class="btn" id="add-phoenix">Add Phoenix Clone</button>
+        <button class="btn" id="remove-phoenix">Remove Phoenix Clone</button>
+        <button class="btn" id="bench-btn" style="background: #374151;">Run Benchmark</button>
+        <div id="bench-result" style="font-size: 0.8rem; color: #fbbf24;"></div>
+    </div>
+
+    <script src="portfolio.js"></script>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.module.js"
+            }
+        }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { GLTFLoader } from 'https://unpkg.com/three@0.128.0/examples/jsm/loaders/GLTFLoader.js';
+
+        // --- 3D SETUP ---
+        const threeCanvas = document.getElementById('three-canvas');
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(60, threeCanvas.clientWidth / threeCanvas.clientHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: false, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+        renderer.setSize(threeCanvas.clientWidth, threeCanvas.clientHeight);
+        camera.position.set(0, 0, 8);
+        camera.lookAt(0, 0, 0);
+        scene.add(new THREE.DirectionalLight(0xffffff, 1));
+        scene.add(new THREE.AmbientLight(0x404040));
+
+        let phoenixModel;
+        const loader = new GLTFLoader();
+        loader.load('benchmark-assets/phoenix_bird.glb', (gltf) => {
+            phoenixModel = gltf.scene;
+            phoenixModel.traverse((object) => {
+                if (object.isMesh) object.frustumCulled = false;
+            });
+            phoenixModel.scale.setScalar(0.00035);
+            addPhoenix();
+        });
+
+        const clones = [];
+        function addPhoenix() {
+            if (!phoenixModel) return;
+            const clone = phoenixModel.clone();
+            clone.position.x += (Math.random() - 0.5) * 0.8;
+            clone.position.y += (Math.random() - 0.5) * 0.8;
+            scene.add(clone);
+            clones.push({ model: clone });
+            document.getElementById('phoenix-count').innerText = clones.length;
+        }
+
+        function removePhoenix() {
+            if (clones.length > 0) {
+                const clone = clones.pop();
+                scene.remove(clone.model);
+                document.getElementById('phoenix-count').innerText = clones.length;
+            }
+        }
+
+        document.getElementById('add-phoenix').onclick = addPhoenix;
+        document.getElementById('remove-phoenix').onclick = removePhoenix;
+
+        // --- SIMULATION SETUP ---
+        const canvas = document.getElementById('sim-canvas');
+        const ctx = canvas.getContext('2d');
+        let Module, width, height, lastTime = 0;
+        const NUM_FISH = 1200;
+
+        async function init() {
+            Module = await createPortfolioModule();
+            resize();
+            Module._portfoliofx_init(width, height, 1, Date.now());
+            Module._watersim_init(NUM_FISH, 0);
+            requestAnimationFrame(loop);
+        }
+
+        function resize() {
+            width = canvas.width = canvas.clientWidth;
+            height = canvas.height = canvas.clientHeight;
+            renderer.setSize(threeCanvas.clientWidth, threeCanvas.clientHeight);
+            camera.aspect = threeCanvas.clientWidth / threeCanvas.clientHeight;
+            camera.updateProjectionMatrix();
+        }
+        window.addEventListener('resize', resize);
+
+        function loop(now) {
+            const dt = lastTime ? (now - lastTime) / 1000 : 0.016;
+            lastTime = now;
+
+            // Update C-engine
+            Module._portfoliofx_step(dt);
+            const totalTime16 = Math.floor(Date.now() * 65.536) | 0;
+            Module._watersim_step(Math.floor(dt * 65536) | 0, totalTime16, 0);
+
+            // Render 2D
+            ctx.clearRect(0, 0, width, height);
+            const pCount = Module._portfoliofx_get_particle_count();
+            const pStride = Module._portfoliofx_get_particles_stride_floats();
+            const pPtr = Module._portfoliofx_get_particles_ptr() / 4;
+            const heap32 = Module.HEAP32;
+            ctx.fillStyle = '#06b6d4';
+            for (let i = 0; i < pCount; i++) {
+                const b = pPtr + i * pStride;
+                ctx.fillRect(heap32[b] / 65536.0 + width/2, heap32[b + 1] / 65536.0 + height/2, 1, 1);
+            }
+
+            const fPtr = Module._watersim_get_fish_buffer() / 4;
+            ctx.fillStyle = '#fa7171';
+            for (let i = 0; i < NUM_FISH; i++) {
+                const b = fPtr + i * 4;
+                ctx.fillRect((heap32[b] / 65536.0) * (width / 170) + width/2 - 1, (heap32[b + 1] / 65536.0) * (height / 170) + height/2 - 1, 2, 2);
+            }
+
+            // Render 3D Clones
+            clones.forEach(({ model }, i) => {
+                model.rotation.z = now / 1000 + i;
+            });
+            renderer.render(scene, camera);
+
+            document.getElementById('p-count').innerText = pCount;
+            document.getElementById('f-count').innerText = NUM_FISH;
+            document.getElementById('fps').innerText = Math.round(1 / Math.max(dt, 0.001));
+            requestAnimationFrame(loop);
+        }
+
+        document.getElementById('bench-btn').onclick = () => {
+            const res = Module._anim_benchmark_cubic_batch(500000);
+            document.getElementById('bench-result').innerText = `Benchmark: ${res.toFixed(2)} ops`;
+        };
+
+        init();
+    </script>
+</body>
+</html>
