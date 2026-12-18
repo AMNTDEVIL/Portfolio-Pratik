@@ -8,7 +8,7 @@
         :root { --bg: #030712; --card: #111827; --accent: #06b6d4; }
         body { margin: 0; background: var(--bg); display: flex; height: 100vh; color: #fff; font-family: sans-serif; overflow: hidden; }
         #canvas-container { flex: 1; position: relative; background-image: url('benchmark-assets/portfolio_bg_sky_water.svg'); background-size: cover; background-position: center; }
-        #sim-canvas, #three-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+        #three-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
         #ui { position: absolute; top: 0; right: 0; width: 320px; padding: 20px; background: var(--card); border-left: 1px solid #333; z-index: 10; display: flex; flex-direction: column; gap: 10px; }
         .btn { width: 100%; padding: 12px; background: var(--accent); border: none; cursor: pointer; font-weight: bold; border-radius: 4px; transition: opacity 0.2s; }
         .btn:hover { opacity: 0.9; }
@@ -18,17 +18,18 @@
 </head>
 <body>
     <div id="canvas-container">
-        <canvas id="sim-canvas"></canvas>
         <canvas id="three-canvas"></canvas>
     </div>
     <div id="ui">
         <h1>C-WASM STRESS TEST</h1>
         <div class="metric"><span>Particles</span><span id="p-count">0</span></div>
-        <div class="metric"><span>Fish (Dots)</span><span id="f-count">2000</span></div>
-        <div class="metric"><span>Phoenix Clones</span><span id="phoenix-count">1</span></div>
+        <div class="metric"><span>Fish (Sprites)</span><span id="f-count">60</span></div>
+        <div class="metric"><span>Phoenix Clones</span><span id="phoenix-count">0</span></div>
         <div class="metric"><span>FPS</span><span id="fps">0</span></div>
         <button class="btn" id="add-phoenix">Add Phoenix Clone</button>
         <button class="btn" id="remove-phoenix">Remove Phoenix Clone</button>
+        <button class="btn" id="add-sprites">Add Sprites</button>
+        <button class="btn" id="remove-sprites">Remove Sprites</button>
         <button class="btn" id="bench-btn" style="background: #374151;">Run Benchmark</button>
         <div id="bench-result" style="font-size: 0.8rem; color: #fbbf24;"></div>
     </div>
@@ -44,118 +45,186 @@
     <script type="module">
         import * as THREE from 'three';
         import { GLTFLoader } from 'https://unpkg.com/three@0.128.0/examples/jsm/loaders/GLTFLoader.js';
+        import { SkeletonUtils } from 'https://unpkg.com/three@0.128.0/examples/jsm/utils/SkeletonUtils.js';
 
         // --- 3D SETUP ---
         const threeCanvas = document.getElementById('three-canvas');
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(60, threeCanvas.clientWidth / threeCanvas.clientHeight, 0.1, 1000);
-        const renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: false, powerPreference: 'high-performance' });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
-        renderer.setSize(threeCanvas.clientWidth, threeCanvas.clientHeight);
-        camera.position.set(0, 0, 8);
-        camera.lookAt(0, 0, 0);
-        scene.add(new THREE.DirectionalLight(0xffffff, 1));
-        scene.add(new THREE.AmbientLight(0x404040));
 
-        let phoenixModel;
+        const aspect = threeCanvas.clientWidth / threeCanvas.clientHeight;
+        const camera = new THREE.PerspectiveCamera(60, aspect, 0.1, 1000);
+        camera.position.set(0, 1.5, 5);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        renderer.setSize(threeCanvas.clientWidth, threeCanvas.clientHeight);
+
+        // --- LIGHTING ---
+        scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 0.6));
+        scene.add(new THREE.DirectionalLight(0xffffff, 1));
+
+        // --- PHOENIX ---
+        let phoenixModel, phoenixClip;
+        const mixers = [];
+        function animatePhoenix(model) {
+            if (!phoenixClip) return null;
+            const mixer = new THREE.AnimationMixer(model);
+            mixer.clipAction(phoenixClip).play();
+            mixers.push(mixer);
+            return mixer;
+        }
         const loader = new GLTFLoader();
         loader.load('benchmark-assets/phoenix_bird.glb', (gltf) => {
             phoenixModel = gltf.scene;
-            phoenixModel.traverse((object) => {
-                if (object.isMesh) object.frustumCulled = false;
+            phoenixClip = gltf.animations[0];
+            const box = new THREE.Box3().setFromObject(phoenixModel);
+            const size = new THREE.Vector3();
+            box.getSize(size);
+            const scale = 2.5 / Math.max(size.x, size.y, size.z);
+            phoenixModel.scale.setScalar(scale);
+            phoenixModel.position.set(0, 0, 0);
+
+            phoenixModel.traverse((o) => {
+                if (o.isMesh) {
+                    o.frustumCulled = false;
+                    if (o.material) {
+                        o.material.side = THREE.DoubleSide;
+                        o.material.needsUpdate = true;
+                    }
+                }
             });
-            phoenixModel.scale.setScalar(0.00035);
-            addPhoenix();
+            scene.add(phoenixModel);
+            animatePhoenix(phoenixModel);
         });
 
         const clones = [];
         function addPhoenix() {
             if (!phoenixModel) return;
-            const clone = phoenixModel.clone();
-            clone.position.x += (Math.random() - 0.5) * 0.8;
-            clone.position.y += (Math.random() - 0.5) * 0.8;
+            const clone = SkeletonUtils.clone(phoenixModel);
+            clone.position.set((Math.random()-0.5)*3, (Math.random()-0.5)*1, (Math.random()-0.5)*2);
             scene.add(clone);
-            clones.push({ model: clone });
+            clones.push({ model: clone, startX: clone.position.x, startY: clone.position.y, mixer: animatePhoenix(clone) });
             document.getElementById('phoenix-count').innerText = clones.length;
         }
-
         function removePhoenix() {
             if (clones.length > 0) {
-                const clone = clones.pop();
-                scene.remove(clone.model);
+                const { model, mixer } = clones.pop();
+                scene.remove(model);
+                if (mixer) {
+                    mixer.stopAllAction();
+                    mixer.uncacheRoot(model);
+                    mixers.splice(mixers.indexOf(mixer), 1);
+                }
                 document.getElementById('phoenix-count').innerText = clones.length;
             }
         }
-
         document.getElementById('add-phoenix').onclick = addPhoenix;
         document.getElementById('remove-phoenix').onclick = removePhoenix;
 
-        // --- SIMULATION SETUP ---
-        const canvas = document.getElementById('sim-canvas');
-        const ctx = canvas.getContext('2d');
-        let Module, width, height, lastTime = 0;
-        const NUM_FISH = 1200;
+        // --- SIMULATION ---
+        let particlePoints, fishLeftMaterial, fishRightMaterial, Module, lastTime = 0, elapsed = 0;
+        const maxFish = 256;
+        const fishSprites = [];
+        let currentFish = 60;
+
+        function setFishCount(count) {
+            currentFish = Math.max(0, Math.min(maxFish, count));
+            fishSprites.forEach((fish, i) => { fish.visible = i < currentFish; });
+            document.getElementById('f-count').innerText = currentFish;
+        }
 
         async function init() {
             Module = await createPortfolioModule();
-            resize();
-            Module._portfoliofx_init(width, height, 1, Date.now());
-            Module._watersim_init(NUM_FISH, 0);
+
+            const texLoader = new THREE.TextureLoader();
+            const bubbleTex = texLoader.load('benchmark-assets/bubble-sprite.png');
+            const fishTex = texLoader.load('benchmark-assets/fish.webp', texture => {
+                fishRightTex.image = texture.image;
+                fishRightTex.needsUpdate = true;
+            });
+
+            const pGeo = new THREE.BufferGeometry();
+            pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3000), 3));
+            particlePoints = new THREE.Points(pGeo, new THREE.PointsMaterial({ map: bubbleTex, size: 0.18, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, alphaTest: 0.01 }));
+            scene.add(particlePoints);
+
+            const fishRightTex = fishTex.clone();
+            fishRightTex.repeat.x = -1;
+            fishRightTex.offset.x = 1;
+            fishLeftMaterial = new THREE.SpriteMaterial({ map: fishTex, transparent: true, alphaTest: 0.1, depthWrite: false });
+            fishRightMaterial = new THREE.SpriteMaterial({ map: fishRightTex, transparent: true, alphaTest: 0.1, depthWrite: false });
+            for (let i = 0; i < maxFish; i++) {
+                const fish = new THREE.Sprite(fishLeftMaterial);
+                scene.add(fish);
+                fishSprites.push(fish);
+            }
+            setFishCount(currentFish);
+
+            Module._portfoliofx_init(threeCanvas.clientWidth, threeCanvas.clientHeight, 1, Date.now());
+            Module._watersim_init(maxFish, 0);
+
             requestAnimationFrame(loop);
         }
-
-        function resize() {
-            width = canvas.width = canvas.clientWidth;
-            height = canvas.height = canvas.clientHeight;
-            renderer.setSize(threeCanvas.clientWidth, threeCanvas.clientHeight);
-            camera.aspect = threeCanvas.clientWidth / threeCanvas.clientHeight;
-            camera.updateProjectionMatrix();
-        }
-        window.addEventListener('resize', resize);
 
         function loop(now) {
-            const dt = lastTime ? (now - lastTime) / 1000 : 0.016;
+            const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 0.016;
             lastTime = now;
+            elapsed += dt;
+            mixers.forEach(mixer => mixer.update(dt));
 
-            // Update C-engine
             Module._portfoliofx_step(dt);
-            const totalTime16 = Math.floor(Date.now() * 65.536) | 0;
-            Module._watersim_step(Math.floor(dt * 65536) | 0, totalTime16, 0);
+            Module._watersim_step(Math.floor(dt * 65536), Math.floor(elapsed * 65536), 0);
 
-            // Render 2D
-            ctx.clearRect(0, 0, width, height);
-            const pCount = Module._portfoliofx_get_particle_count();
-            const pStride = Module._portfoliofx_get_particles_stride_floats();
-            const pPtr = Module._portfoliofx_get_particles_ptr() / 4;
             const heap32 = Module.HEAP32;
-            ctx.fillStyle = '#06b6d4';
+
+            const pCount = Math.min(Module._portfoliofx_get_particle_count(), 1000);
+            const pPtr = Module._portfoliofx_get_particles_ptr() / 4;
+            const pStride = Module._portfoliofx_get_particles_stride_floats();
+            const pPos = particlePoints.geometry.attributes.position.array;
+            const viewHeight = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.length();
+            const viewWidth = viewHeight * camera.aspect;
             for (let i = 0; i < pCount; i++) {
                 const b = pPtr + i * pStride;
-                ctx.fillRect(heap32[b] / 65536.0 + width/2, heap32[b + 1] / 65536.0 + height/2, 1, 1);
+                pPos[i*3] = (heap32[b] / 65536 / threeCanvas.clientWidth - 0.5) * viewWidth;
+                pPos[i*3+1] = (0.5 - heap32[b+1] / 65536 / threeCanvas.clientHeight) * viewHeight;
             }
+            particlePoints.geometry.attributes.position.needsUpdate = true;
+            particlePoints.geometry.setDrawRange(0, pCount);
 
             const fPtr = Module._watersim_get_fish_buffer() / 4;
-            ctx.fillStyle = '#fa7171';
-            for (let i = 0; i < NUM_FISH; i++) {
+            for (let i = 0; i < currentFish; i++) {
                 const b = fPtr + i * 4;
-                ctx.fillRect((heap32[b] / 65536.0) * (width / 170) + width/2 - 1, (heap32[b + 1] / 65536.0) * (height / 170) + height/2 - 1, 2, 2);
+                const fish = fishSprites[i];
+                const x = heap32[b] / 65536;
+                const y = heap32[b + 1] / 65536;
+                fish.position.set(x / 125 * viewWidth * 0.55, -viewHeight * 0.1 + (y + 32.5) / 55 * viewHeight * 0.32, 0);
+                fish.material = heap32[b + 3] > 0 ? fishRightMaterial : fishLeftMaterial;
+                fish.scale.set(0.35, 0.35, 1);
             }
 
-            // Render 3D Clones
-            clones.forEach(({ model }, i) => {
-                model.rotation.z = now / 1000 + i;
+            if (phoenixModel) {
+                phoenixModel.position.x = Math.sin(elapsed * 0.35) * 0.7;
+                phoenixModel.position.y = Math.sin(elapsed * 0.8) * 0.2;
+                phoenixModel.rotation.z = Math.sin(elapsed * 0.5) * 0.08;
+            }
+            clones.forEach(({ model, startX, startY }, i) => {
+                model.position.x = startX + Math.sin(elapsed * 0.35 + i) * 0.5;
+                model.position.y = startY + Math.sin(elapsed * 0.8 + i) * 0.2;
+                model.rotation.z = Math.sin(elapsed * 0.5 + i) * 0.08;
             });
-            renderer.render(scene, camera);
 
+            renderer.render(scene, camera);
             document.getElementById('p-count').innerText = pCount;
-            document.getElementById('f-count').innerText = NUM_FISH;
-            document.getElementById('fps').innerText = Math.round(1 / Math.max(dt, 0.001));
+            document.getElementById('fps').innerText = Math.round(1/dt);
             requestAnimationFrame(loop);
         }
 
+        document.getElementById('add-sprites').onclick = () => setFishCount(currentFish + 25);
+        document.getElementById('remove-sprites').onclick = () => setFishCount(currentFish - 25);
         document.getElementById('bench-btn').onclick = () => {
             const res = Module._anim_benchmark_cubic_batch(500000);
-            document.getElementById('bench-result').innerText = `Benchmark: ${res.toFixed(2)} ops`;
+            document.getElementById('bench-result').innerText = `Ops: ${res.toFixed(0)}`;
         };
 
         init();

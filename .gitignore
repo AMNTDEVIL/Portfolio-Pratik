@@ -21,3 +21,7 @@ __pycache__/
 
 # Node (if ever added)
 node_modules/
+
+# Private spreadsheet files
+*.xlsx
+*.csv

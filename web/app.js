@@ -363,6 +363,9 @@ const touch = matchMedia("(pointer: coarse)").matches;
 addEventListener("pointermove", (e) => {
   mx = e.clientX; my = e.clientY; px = mx / W; py = my / H;
 }, { passive: true });
+addEventListener("pointerdown", (e) => {
+  if (M) M._unified_sim_trigger_spring(fx(e.clientX), fx(e.clientY));
+}, { passive: true });
 addEventListener("scroll", () => {
   const m = document.documentElement.scrollHeight - innerHeight;
   scroll01 = m > 0 ? scrollY / m : 0;
