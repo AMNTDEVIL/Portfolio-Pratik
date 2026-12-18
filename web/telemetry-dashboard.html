@@ -7,12 +7,15 @@
     <style>
         :root { --bg: #030712; --card: #111827; --accent: #06b6d4; }
         body { margin: 0; background: var(--bg); display: flex; height: 100vh; color: #fff; font-family: sans-serif; overflow: hidden; }
-        #canvas-container { flex: 1; position: relative; background-image: url('benchmark-assets/portfolio_bg_sky_water.svg'); background-size: cover; background-position: center; }
+        #canvas-container { flex: 1; position: relative; min-width: 0; background: #032637 url('background/background_benchmark.png') center / cover no-repeat; }
         #three-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-        #ui { position: absolute; top: 0; right: 0; width: 320px; padding: 20px; background: var(--card); border-left: 1px solid #333; z-index: 10; display: flex; flex-direction: column; gap: 10px; }
+        #ui { position: absolute; top: 16px; right: 16px; box-sizing: border-box; width: clamp(244px, 23vw, 320px); max-height: calc(100vh - 32px); overflow-y: auto; padding: 18px; background: rgba(7, 20, 33, 0.94); border: 1px solid #294153; border-radius: 12px; z-index: 10; display: flex; flex-direction: column; gap: 10px; }
         .btn { width: 100%; padding: 12px; background: var(--accent); border: none; cursor: pointer; font-weight: bold; border-radius: 4px; transition: opacity 0.2s; }
         .btn:hover { opacity: 0.9; }
+        .btn:disabled { opacity: 0.6; cursor: wait; }
         .metric { display: flex; justify-content: space-between; font-family: monospace; font-size: 0.9rem; padding: 5px 0; border-bottom: 1px solid #222; }
+        .readings .metric { padding: 3px 0; font-variant-numeric: tabular-nums; }
+        @media (max-width: 1100px) { #ui { padding: 14px; gap: 8px; } .btn { padding: 10px; } }
         h1 { font-size: 1.2rem; margin: 0 0 10px 0; color: var(--accent); }
     </style>
 </head>
@@ -22,19 +25,32 @@
     </div>
     <div id="ui">
         <h1>C-WASM STRESS TEST</h1>
-        <div class="metric"><span>Particles</span><span id="p-count">0</span></div>
-        <div class="metric"><span>Fish (Sprites)</span><span id="f-count">60</span></div>
-        <div class="metric"><span>Phoenix Clones</span><span id="phoenix-count">0</span></div>
-        <div class="metric"><span>FPS</span><span id="fps">0</span></div>
+        <div class="readings">
+            <div class="metric" title="Average FPS over the latest 120 frame intervals"><span>FPS</span><span id="fps">…</span></div>
+            <div class="metric" title="Latest interval between visible animation frames"><span>Frame</span><span id="frame-ms">…</span></div>
+            <div class="metric" title="Mean of the latest 120 frame intervals"><span>Avg frame</span><span id="avg-frame">…</span></div>
+            <div class="metric" title="95th percentile of the latest 120 frame intervals"><span>P95 frame</span><span id="p95-frame">…</span></div>
+            <div class="metric" title="99th percentile of the latest 120 frame intervals"><span>P99 frame</span><span id="p99-frame">…</span></div>
+            <div class="metric" title="Longest of the latest 120 frame intervals"><span>Worst frame</span><span id="worst-frame">…</span></div>
+            <div class="metric" title="Average time spent in the three WASM simulation steps since the last display refresh"><span>WASM update</span><span id="wasm-ms">…</span></div>
+            <div class="metric" title="Average CPU time updating scene matrices and submitting all three WebGL passes since the last display refresh"><span>Render (CPU)</span><span id="render-ms">…</span></div>
+        </div>
+        <div class="readings">
+            <div class="metric" title="Particles + enabled fish + base Phoenix and clones"><span>Entities</span><span id="entities">…</span></div>
+            <div class="metric"><span>Particles</span><span id="p-count">0</span></div>
+            <div class="metric"><span>Fish (Sprites)</span><span id="f-count">60</span></div>
+            <div class="metric"><span>Phoenix Clones</span><span id="phoenix-count">0</span></div>
+        </div>
         <button class="btn" id="add-phoenix">Add Phoenix Clone</button>
         <button class="btn" id="remove-phoenix">Remove Phoenix Clone</button>
         <button class="btn" id="add-sprites">Add Sprites</button>
         <button class="btn" id="remove-sprites">Remove Sprites</button>
-        <button class="btn" id="bench-btn" style="background: #374151;">Run Benchmark</button>
-        <div id="bench-result" style="font-size: 0.8rem; color: #fbbf24;"></div>
+        <button class="btn" id="bench-btn" disabled style="background: #374151; color: #fff;">Run Benchmark</button>
+        <div id="bench-result" role="status" style="font-size: 0.8rem; color: #fbbf24;"></div>
     </div>
 
     <script src="portfolio.js"></script>
+    <script src="phoenix_sim.js"></script>
     <script type="importmap">
         {
             "imports": {
@@ -58,14 +74,80 @@
 
         const renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-        renderer.setSize(threeCanvas.clientWidth, threeCanvas.clientHeight);
+        renderer.setSize(threeCanvas.clientWidth, threeCanvas.clientHeight, false);
+
+        // Three camera layers keep compositing deterministic without changing model materials.
+        // Each object is drawn once: fish, bubbles, then Phoenix meshes with their own depth.
+        const FISH_LAYER = 1, PARTICLE_LAYER = 2;
+        renderer.autoClear = false;
+        scene.autoUpdate = false;
+        function renderScene() {
+            // Mixers and root transforms change once per frame; update matrices once, too.
+            scene.updateMatrixWorld();
+            renderer.clear();
+            camera.layers.set(FISH_LAYER);
+            renderer.render(scene, camera);
+            renderer.clearDepth();
+            camera.layers.set(PARTICLE_LAYER);
+            renderer.render(scene, camera);
+            renderer.clearDepth();
+            camera.layers.set(0);
+            renderer.render(scene, camera);
+        }
+        new ResizeObserver(() => {
+            const width = threeCanvas.clientWidth, height = threeCanvas.clientHeight;
+            if (!width || !height) return;
+            camera.aspect = width / height;
+            camera.updateProjectionMatrix();
+            renderer.setSize(width, height, false);
+            if (Module) Module._portfoliofx_resize(width, height, 1);
+            updateFlightBounds();
+        }).observe(document.getElementById('canvas-container'));
 
         // --- LIGHTING ---
         scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 0.6));
         scene.add(new THREE.DirectionalLight(0xffffff, 1));
 
         // --- PHOENIX ---
-        let phoenixModel, phoenixClip;
+        let phoenixModel, phoenixClip, PhoenixModule = null;
+        const phoenixEntities = new Map();
+        let phoenixStride = 8;
+        const flightPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+        const flightRay = new THREE.Raycaster();
+        function updateFlightBounds() {
+            if (!PhoenixModule) return;
+            const width = threeCanvas.clientWidth, height = threeCanvas.clientHeight;
+            camera.updateMatrixWorld();
+            const margin = 1.9 / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.position.length()) * height;
+            const panelLeft = document.getElementById('ui').getBoundingClientRect().left;
+            const right = Math.max(margin + 100, panelLeft - margin - 24);
+            const point = (x, y) => {
+                flightRay.setFromCamera(new THREE.Vector2(x / width * 2 - 1, 1 - y / height * 2), camera);
+                return flightRay.ray.intersectPlane(flightPlane, new THREE.Vector3());
+            };
+            const lower = point(margin, height - margin), upper = point(right, margin);
+            PhoenixModule._phoenixsim_set_bounds(lower.x, lower.y, upper.x, upper.y);
+        }
+        function registerPhoenix(model) {
+            const handle = PhoenixModule._phoenixsim_spawn(model.position.x, model.position.y,
+                model.position.z, model.scale.x);
+            if (handle) phoenixEntities.set(handle, model);
+            document.getElementById('add-phoenix').disabled = phoenixEntities.size >= 1000;
+            return handle;
+        }
+        function applyPhoenixTransforms() {
+            const ptr = PhoenixModule._phoenixsim_get_render_ptr() / 4;
+            const count = PhoenixModule._phoenixsim_get_count();
+            const floats = PhoenixModule.HEAPF32, ids = PhoenixModule.HEAPU32;
+            for (let i = 0; i < count; i++) {
+                const o = ptr + i * phoenixStride;
+                const model = phoenixEntities.get(ids[o + 7]);
+                if (!model) continue;
+                model.position.set(floats[o], floats[o + 1], floats[o + 2]);
+                model.rotation.set(floats[o + 5], floats[o + 4], floats[o + 3]);
+                model.scale.setScalar(floats[o + 6]);
+            }
+        }
         const mixers = [];
         function animatePhoenix(model) {
             if (!phoenixClip) return null;
@@ -76,12 +158,16 @@
         }
         const loader = new GLTFLoader();
         loader.load('benchmark-assets/phoenix_bird.glb', (gltf) => {
-            phoenixModel = gltf.scene;
+            const asset = gltf.scene;
             phoenixClip = gltf.animations[0];
-            const box = new THREE.Box3().setFromObject(phoenixModel);
+            const box = new THREE.Box3().setFromObject(asset);
             const size = new THREE.Vector3();
             box.getSize(size);
             const scale = 2.5 / Math.max(size.x, size.y, size.z);
+            // Navigate the visual center, rather than the GLB's offset authoring pivot.
+            asset.position.sub(box.getCenter(new THREE.Vector3()));
+            phoenixModel = new THREE.Group();
+            phoenixModel.add(asset);
             phoenixModel.scale.setScalar(scale);
             phoenixModel.position.set(0, 0, 0);
 
@@ -96,21 +182,34 @@
             });
             scene.add(phoenixModel);
             animatePhoenix(phoenixModel);
+            if (PhoenixModule) registerPhoenix(phoenixModel);
         });
 
         const clones = [];
         function addPhoenix() {
-            if (!phoenixModel) return;
+            if (!phoenixModel || !PhoenixModule) return;
             const clone = SkeletonUtils.clone(phoenixModel);
-            clone.position.set((Math.random()-0.5)*3, (Math.random()-0.5)*1, (Math.random()-0.5)*2);
+            clone.position.set((Math.random()-0.5)*3, (Math.random()-0.5), (Math.random()-0.5)*0.5);
+            const handle = registerPhoenix(clone);
+            if (!handle) return;
             scene.add(clone);
-            clones.push({ model: clone, startX: clone.position.x, startY: clone.position.y, mixer: animatePhoenix(clone) });
+            clones.push({ model: clone, handle, mixer: animatePhoenix(clone) });
             document.getElementById('phoenix-count').innerText = clones.length;
         }
         function removePhoenix() {
             if (clones.length > 0) {
-                const { model, mixer } = clones.pop();
+                const { model, handle, mixer } = clones.pop();
+                PhoenixModule._phoenixsim_remove(handle);
+                phoenixEntities.delete(handle);
+                document.getElementById('add-phoenix').disabled = false;
                 scene.remove(model);
+                // SkeletonUtils gives clones their own skeleton textures, but shares mesh assets.
+                model.traverse(object => {
+                    if (object.isSkinnedMesh && object.skeleton.boneTexture) {
+                        object.skeleton.boneTexture.dispose();
+                        object.skeleton.boneTexture = null;
+                    }
+                });
                 if (mixer) {
                     mixer.stopAllAction();
                     mixer.uncacheRoot(model);
@@ -123,58 +222,147 @@
         document.getElementById('remove-phoenix').onclick = removePhoenix;
 
         // --- SIMULATION ---
-        let particlePoints, fishLeftMaterial, fishRightMaterial, Module, lastTime = 0, elapsed = 0;
+        let particlePoints, Module, lastTime = 0, elapsed = 0;
         const maxFish = 256;
         const fishSprites = [];
         let currentFish = 60;
 
         function setFishCount(count) {
-            currentFish = Math.max(0, Math.min(maxFish, count));
+            const next = Math.max(0, Math.min(maxFish, count));
+            if (PhoenixModule && next > currentFish) PhoenixModule._watersim_restart_fish(currentFish, next);
+            currentFish = next;
             fishSprites.forEach((fish, i) => { fish.visible = i < currentFish; });
             document.getElementById('f-count').innerText = currentFish;
         }
 
         async function init() {
-            Module = await createPortfolioModule();
+            const modules = await Promise.all([createPortfolioModule(), createPhoenixModule()]);
+            Module = modules[0];
+            PhoenixModule = modules[1];
+            PhoenixModule._phoenixsim_init(74123);
+            phoenixStride = PhoenixModule._phoenixsim_get_stride();
+            updateFlightBounds();
+            if (phoenixModel) registerPhoenix(phoenixModel);
 
             const texLoader = new THREE.TextureLoader();
             const bubbleTex = texLoader.load('benchmark-assets/bubble-sprite.png');
-            const fishTex = texLoader.load('benchmark-assets/fish.webp', texture => {
-                fishRightTex.image = texture.image;
-                fishRightTex.needsUpdate = true;
-            });
+            // Measured asset: 1774 x 887, eight columns and five rows, all facing right.
+            // One texture upload; per-variant UV uniforms select cells without texture clones.
+            const fishAtlas = await texLoader.loadAsync('background/fish_sprites.png');
+            if (fishAtlas.image.width !== 1774 || fishAtlas.image.height !== 887) {
+                throw new Error('Fish atlas layout changed; update the measured 8 x 5 layout.');
+            }
+            fishAtlas.generateMipmaps = false;
+            fishAtlas.minFilter = THREE.LinearFilter;
+            fishAtlas.magFilter = THREE.LinearFilter;
+            const columns = 8, rows = 5;
+            const fishMaterials = [];
+            for (let variant = 0; variant < columns * rows; variant++) {
+                const column = variant % columns, row = Math.floor(variant / columns);
+                // Half-texel inset keeps bilinear samples inside the cell, including edge fish.
+                const x0 = Math.round(column * 1774 / columns) + 0.5;
+                const x1 = Math.round((column + 1) * 1774 / columns) - 0.5;
+                const y0 = Math.round(row * 887 / rows) + 0.5;
+                const y1 = Math.round((row + 1) * 887 / rows) - 0.5;
+                const rect = new THREE.Vector4(
+                    x0 / 1774, 1 - y1 / 887,
+                    (x1 - x0) / 1774, (y1 - y0) / 887);
+                const material = new THREE.SpriteMaterial({ map: fishAtlas, transparent: true,
+                    alphaTest: 0.1, depthWrite: false });
+                material.onBeforeCompile = shader => {
+                    shader.uniforms.atlasRect = { value: rect };
+                    shader.vertexShader = 'uniform vec4 atlasRect;\n' + shader.vertexShader.replace(
+                        '#include <uv_vertex>',
+                        '#include <uv_vertex>\n#ifdef USE_UV\nvUv = atlasRect.xy + uv * atlasRect.zw;\n#endif');
+                };
+                fishMaterials.push(material);
+            }
 
             const pGeo = new THREE.BufferGeometry();
             pGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3000), 3));
             particlePoints = new THREE.Points(pGeo, new THREE.PointsMaterial({ map: bubbleTex, size: 0.18, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, alphaTest: 0.01 }));
+            particlePoints.layers.set(PARTICLE_LAYER);
             scene.add(particlePoints);
 
-            const fishRightTex = fishTex.clone();
-            fishRightTex.repeat.x = -1;
-            fishRightTex.offset.x = 1;
-            fishLeftMaterial = new THREE.SpriteMaterial({ map: fishTex, transparent: true, alphaTest: 0.1, depthWrite: false });
-            fishRightMaterial = new THREE.SpriteMaterial({ map: fishRightTex, transparent: true, alphaTest: 0.1, depthWrite: false });
             for (let i = 0; i < maxFish; i++) {
-                const fish = new THREE.Sprite(fishLeftMaterial);
+                const variant = (i * 17) % fishMaterials.length;
+                const fish = new THREE.Sprite(fishMaterials[variant]);
+                fish.userData.variant = variant;
+                fish.layers.set(FISH_LAYER);
+                fish.scale.set(0.44, 0.35, 1);
                 scene.add(fish);
                 fishSprites.push(fish);
             }
             setFishCount(currentFish);
 
             Module._portfoliofx_init(threeCanvas.clientWidth, threeCanvas.clientHeight, 1, Date.now());
-            Module._watersim_init(maxFish, 0);
+            PhoenixModule._watersim_init(maxFish, 0);
 
+            document.getElementById('bench-btn').disabled = false;
             requestAnimationFrame(loop);
         }
 
+        const frameHistory = new Float64Array(120);
+        const sortedFrames = new Float64Array(frameHistory.length);
+        const readings = Object.fromEntries(
+            ['fps', 'frame-ms', 'avg-frame', 'p95-frame', 'p99-frame', 'worst-frame',
+             'wasm-ms', 'render-ms', 'p-count', 'entities'].map(id => [id, document.getElementById(id)])
+        );
+        let sampleCount = 0, writeIndex = 0, lastRefresh = -Infinity;
+        let batchFrames = 0, wasmTotal = 0, renderTotal = 0;
+        let skipInterval = true;
+        document.addEventListener('visibilitychange', () => {
+            skipInterval = true;
+            sampleCount = writeIndex = batchFrames = wasmTotal = renderTotal = 0;
+            lastRefresh = -Infinity;
+        });
+
+        function recordFrame(now, frameMs, wasmMs, renderMs, particles) {
+            if (document.hidden || skipInterval || frameMs <= 0) {
+                skipInterval = document.hidden;
+                return;
+            }
+            frameHistory[writeIndex] = frameMs;
+            writeIndex = (writeIndex + 1) % frameHistory.length;
+            sampleCount = Math.min(sampleCount + 1, frameHistory.length);
+            batchFrames++;
+            wasmTotal += wasmMs;
+            renderTotal += renderMs;
+            if (now - lastRefresh < 250) return;
+
+            const sorted = sortedFrames.subarray(0, sampleCount);
+            sorted.set(frameHistory.subarray(0, sampleCount));
+            sorted.sort();
+            let total = 0;
+            for (const interval of sorted) total += interval;
+            const average = total / sampleCount;
+            readings.fps.textContent = (1000 / average).toFixed(1);
+            readings['frame-ms'].textContent = frameMs.toFixed(1) + ' ms';
+            readings['avg-frame'].textContent = average.toFixed(1) + ' ms';
+            readings['p95-frame'].textContent = sorted[Math.ceil(.95 * sampleCount) - 1].toFixed(1) + ' ms';
+            readings['p99-frame'].textContent = sorted[Math.ceil(.99 * sampleCount) - 1].toFixed(1) + ' ms';
+            readings['worst-frame'].textContent = sorted[sampleCount - 1].toFixed(1) + ' ms';
+            readings['wasm-ms'].textContent = (wasmTotal / batchFrames).toFixed(2) + ' ms';
+            readings['render-ms'].textContent = (renderTotal / batchFrames).toFixed(2) + ' ms';
+            readings['p-count'].textContent = particles;
+            readings.entities.textContent = particles + currentFish + phoenixEntities.size;
+            lastRefresh = now;
+            batchFrames = wasmTotal = renderTotal = 0;
+        }
+
         function loop(now) {
-            const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.05) : 0.016;
+            const frameMs = lastTime ? now - lastTime : 16;
+            const dt = lastTime ? Math.min(frameMs / 1000, 0.05) : 0.016;
             lastTime = now;
             elapsed += dt;
             mixers.forEach(mixer => mixer.update(dt));
 
+            const fixedDt = Math.floor(dt * 65536), fixedElapsed = Math.floor(elapsed * 65536);
+            const updateStarted = performance.now();
             Module._portfoliofx_step(dt);
-            Module._watersim_step(Math.floor(dt * 65536), Math.floor(elapsed * 65536), 0);
+            PhoenixModule._watersim_step(fixedDt, fixedElapsed, 0);
+            PhoenixModule._phoenixsim_step(dt);
+            const wasmMs = performance.now() - updateStarted;
 
             const heap32 = Module.HEAP32;
 
@@ -192,31 +380,26 @@
             particlePoints.geometry.attributes.position.needsUpdate = true;
             particlePoints.geometry.setDrawRange(0, pCount);
 
-            const fPtr = Module._watersim_get_fish_buffer() / 4;
+            const fPtr = PhoenixModule._watersim_get_fish_buffer() / 4;
+            const fishHeap = PhoenixModule.HEAP32;
+            const cameraDistance = camera.position.length();
+            const cameraSlope = camera.position.y / cameraDistance;
+            const halfWidthAtUnitDepth = viewWidth / (2 * cameraDistance);
             for (let i = 0; i < currentFish; i++) {
                 const b = fPtr + i * 4;
                 const fish = fishSprites[i];
-                const x = heap32[b] / 65536;
-                const y = heap32[b + 1] / 65536;
-                fish.position.set(x / 125 * viewWidth * 0.55, -viewHeight * 0.1 + (y + 32.5) / 55 * viewHeight * 0.32, 0);
-                fish.material = heap32[b + 3] > 0 ? fishRightMaterial : fishLeftMaterial;
-                fish.scale.set(0.35, 0.35, 1);
+                const route = fishHeap[b] / (100 * 65536);
+                const y = viewHeight * (-0.1 + (fishHeap[b + 1] / 65536 + 32.5) / 55 * 0.55);
+                const depth = cameraDistance - y * cameraSlope;
+                const edge = depth * halfWidthAtUnitDepth + fish.scale.x / 2;
+                fish.position.set(route * edge, y, 0);
             }
 
-            if (phoenixModel) {
-                phoenixModel.position.x = Math.sin(elapsed * 0.35) * 0.7;
-                phoenixModel.position.y = Math.sin(elapsed * 0.8) * 0.2;
-                phoenixModel.rotation.z = Math.sin(elapsed * 0.5) * 0.08;
-            }
-            clones.forEach(({ model, startX, startY }, i) => {
-                model.position.x = startX + Math.sin(elapsed * 0.35 + i) * 0.5;
-                model.position.y = startY + Math.sin(elapsed * 0.8 + i) * 0.2;
-                model.rotation.z = Math.sin(elapsed * 0.5 + i) * 0.08;
-            });
+            applyPhoenixTransforms();
 
-            renderer.render(scene, camera);
-            document.getElementById('p-count').innerText = pCount;
-            document.getElementById('fps').innerText = Math.round(1/dt);
+            const renderStarted = performance.now();
+            renderScene();
+            recordFrame(now, frameMs, wasmMs, performance.now() - renderStarted, pCount);
             requestAnimationFrame(loop);
         }
 
@@ -227,7 +410,10 @@
             document.getElementById('bench-result').innerText = `Ops: ${res.toFixed(0)}`;
         };
 
-        init();
+        init().catch(error => {
+            console.error(error);
+            document.getElementById('bench-result').textContent = `Scene failed to load: ${error.message}`;
+        });
     </script>
 </body>
 </html>

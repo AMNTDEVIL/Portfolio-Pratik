@@ -187,9 +187,7 @@ static const int16_t sin_table[256] = {
      -3196,  -2801,  -2404,  -2006,  -1606,  -1205,   -804,   -402,
 };
 
-static inline int32_t lut_sin_x(uint8_t a) { return (int32_t)sin_table[a] << 2; }
-static inline int32_t lut_cos_x(uint8_t a) { return (int32_t)sin_table[(uint8_t)(a+64u)] << 2; }
-
+static inline int32_t lut_sin_x(uint8_t a) { return (int32_t)sin_table[a] * 4; }
 #define PHASE_MUL F2X(40.7437f)
 static inline uint8_t phase_to_u8(int32_t p) {
     return (uint8_t)(XMUL(p, PHASE_MUL) >> 8);
@@ -213,8 +211,15 @@ static inline int32_t spawn_range(int idx, int salt, int32_t lo, int32_t hi) {
     return lo + XMUL(h, hi - lo);
 }
 
-static inline int32_t spawn_bool(int idx, int salt) {
-    return (fixed_hash(idx * 3571 + salt, g_seed) >> 15) & 1;
+/* Mix slot and salt separately so speed, entry spacing and depth are independent. */
+static int32_t fish_range(int slot, unsigned salt, int32_t lo, int32_t hi) {
+    uint32_t hash = (uint32_t)slot + salt * 0x9e3779b9u;
+    hash ^= hash >> 16;
+    hash *= 0x7feb352du;
+    hash ^= hash >> 15;
+    hash *= 0x846ca68bu;
+    hash ^= hash >> 16;
+    return lo + XMUL((int32_t)(hash >> 16), hi - lo);
 }
 
 /* =========================================================================
@@ -234,7 +239,7 @@ static inline int32_t anim_wave_x(int32_t t, int32_t freq_x16,
  * Update water_sim.h to use int32_t for all fields.
  * JS consumer: divide each output field by 65536.
  *
- *   FishSim:   x,y,rot,baseY,speed,phase — int32_t, goingRight int
+ *   FishSim:   x,y,baseY,speed,phase (int32_t)
  *   FishData:  x,y,rot,scaleX            — int32_t
  *   BubbleSim: x,y,startX,speed,size,phase,opacity — int32_t
  *   BubbleData:x,y,size,opacity          — int32_t
@@ -290,28 +295,26 @@ static int32_t   wave_out[WAVE_SAMPLE_COUNT];
 /* =========================================================================
  * Init
  * ======================================================================= */
+/* x = +/-100 places the whole sprite just outside the corresponding canvas edge. */
+void watersim_restart_fish(int first, int end) {
+    if (first < 0) first = 0;
+    if (end > total_fish) end = total_fish;
+    for (int i = first; i < end; i++) {
+        FishSim *f = &fish_sims[i];
+        f->speed = fish_range(i, 1, F2X(0.45f), F2X(1.5f));
+        f->phase = fish_range(i, 2, 0, FX_2PI);
+        f->x = -FX_100 - fish_range(i, 3, 0, F2X(24.0f));
+        f->baseY = fish_range(i, 4, F2X(-60.0f), F2X(-5.0f));
+        f->y = f->baseY;
+        fish_out[i] = (FishData){f->x, f->y, 0, FIXED_ONE};
+    }
+}
+
 void watersim_init(int fishCount, int bubbleCount) {
     total_fish    = fishCount    > MAX_FISH    ? MAX_FISH    : fishCount;
     total_bubbles = bubbleCount  > MAX_BUBBLES ? MAX_BUBBLES : bubbleCount;
 
-    for (int i = 0; i < total_fish; i++) {
-        FishSim *f = &fish_sims[i];
-        f->speed       = spawn_range(i, 0,  F2X(0.3f),  F2X(1.5f));
-        f->phase       = spawn_range(i, 1,  0,          FX_2PI);
-        f->goingRight  = (int)spawn_bool(i, 2);
-        int32_t xoff   = spawn_range(i, 3,  0,          FX_40);
-        f->x           = f->goingRight
-                         ? (F2X(-85.0f) - xoff)
-                         : (F2X( 85.0f) + xoff);
-        f->baseY       = spawn_range(i, 4,  F2X(-60.0f), F2X(-5.0f));
-        f->y           = f->baseY;
-        f->rot         = f->goingRight ? 0 : FX_3_14159;
-
-        fish_out[i].x      = f->x;
-        fish_out[i].y      = f->baseY;
-        fish_out[i].rot    = 0;
-        fish_out[i].scaleX = f->goingRight ? FIXED_ONE : -FIXED_ONE;
-    }
+    watersim_restart_fish(0, total_fish);
 
     for (int i = 0; i < total_bubbles; i++) {
         BubbleSim *b = &bubble_sims[i];
@@ -342,8 +345,7 @@ void watersim_step(int32_t dt, int32_t totalTime, int32_t scrollNorm) {
 
         /* dist = speed * dt * 10 */
         int32_t dist = XMUL(XMUL(f->speed, dt), F2X(10.0f));
-        /* x += cos(rot) * dist */
-        f->x += XMUL(lut_cos_x(phase_to_u8(f->rot)), dist);
+        f->x += dist;
 
         /* bob = anim_wave(t, 0.5 + (i%5)*0.1, 1.5, phase) */
         int32_t bob_freq = F2X(0.5f) + (int32_t)(i % 5) * F2X(0.1f);
@@ -358,15 +360,10 @@ void watersim_step(int32_t dt, int32_t totalTime, int32_t scrollNorm) {
         /* smooth Y: y += (targetY - y) * 0.02 */
         f->y += XMUL(targetY - f->y, F2X(0.02f));
 
-        /* wrap */
-        if (f->goingRight && f->x > FX_85) {
-            f->x  = FX_NEG85;
-            f->y  = f->baseY + spawn_range(i, (int)(totalTime >> 12),
-                                           F2X(-5.0f), F2X(5.0f));
-        } else if (!f->goingRight && f->x < FX_NEG85) {
-            f->x  = FX_85;
-            f->y  = f->baseY + spawn_range(i, (int)(totalTime >> 12) + 1,
-                                           F2X(-5.0f), F2X(5.0f));
+        if (f->x > FX_100) {
+            f->x -= 2 * FX_100;
+            f->baseY = fish_range(i, (uint32_t)totalTime, F2X(-60.0f), F2X(-5.0f));
+            f->y = f->baseY;
         }
 
         out->x      = f->x;
@@ -374,7 +371,7 @@ void watersim_step(int32_t dt, int32_t totalTime, int32_t scrollNorm) {
         out->rot    = anim_wave_x(totalTime,
                                   F2X(0.8f) + (int32_t)(i % 3) * F2X(0.2f),
                                   FX_FISH_ROT_AMP, f->phase);
-        out->scaleX = f->goingRight ? FIXED_ONE : -FIXED_ONE;
+        out->scaleX = FIXED_ONE;
     }
 
     /* ---- 2. Bubbles ---- */

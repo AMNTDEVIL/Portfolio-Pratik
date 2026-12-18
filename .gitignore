@@ -25,3 +25,12 @@ node_modules/
 # Private spreadsheet files
 *.xlsx
 *.csv
+
+# Local architectural context for Codex sessions
+/docs/C_WASM_ARCHITECTURE.md
+
+# Generated browser screenshots and measurement reports
+/artifacts/stress-scene/
+
+# Local AI agent instructions
+AGENTS.md

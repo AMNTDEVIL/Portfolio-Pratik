@@ -25,8 +25,7 @@ typedef struct {
 } BubbleData;
 
 typedef struct {
-    int32_t x, y, rot, baseY, speed, phase;
-    int goingRight;
+    int32_t x, y, baseY, speed, phase;
 } FishSim;
 
 typedef struct {
@@ -35,6 +34,8 @@ typedef struct {
 
 /* All time/scroll parameters are 16.16 fixed-point */
 EXPORT void watersim_init(int fishCount, int bubbleCount);
+/* Restart the half-open slot range off the left edge. Existing slots outside it keep swimming. */
+EXPORT void watersim_restart_fish(int first, int end);
 EXPORT void watersim_step(int32_t dt, int32_t totalTime, int32_t scrollNorm);
 EXPORT int32_t* watersim_get_fish_buffer(void);
 EXPORT int32_t* watersim_get_bubble_buffer(void);

@@ -71,3 +71,17 @@ else()
     # Native build (for testing)
     add_library(vector2D STATIC ${SOURCES})
 endif()
+# Separate navigation module: do not relink the legacy portfolio module for pathing.
+if(EMSCRIPTEN)
+    add_executable(phoenix_sim src/algorithms/phoenix_sim.c src/algorithms/water_sim.c)
+    set_target_properties(phoenix_sim PROPERTIES
+        SUFFIX ".js"
+        LINK_FLAGS "-O3 --no-entry -sMODULARIZE=1 -sEXPORT_NAME=createPhoenixModule -sENVIRONMENT=web -sINITIAL_MEMORY=1048576 -sSTACK_SIZE=65536 -sMALLOC=none -sEXPORTED_RUNTIME_METHODS='[\"HEAP32\",\"HEAPF32\",\"HEAPU32\"]'")
+else()
+    add_library(phoenix_sim STATIC src/algorithms/phoenix_sim.c src/algorithms/water_sim.c)
+    target_link_libraries(phoenix_sim PUBLIC m)
+    enable_testing()
+    add_executable(phoenix_sim_test test/phoenix_sim_test.c)
+    target_link_libraries(phoenix_sim_test PRIVATE phoenix_sim)
+    add_test(NAME phoenix_pathing COMMAND phoenix_sim_test)
+endif()

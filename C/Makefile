@@ -65,3 +65,11 @@ install: build
 # Fresh install from scratch (purge + install)
 .PHONY: fresh
 fresh: clean install
+# Additive Phoenix module, independent of the existing portfolio binary.
+.PHONY: phoenix test-phoenix
+phoenix:
+	bash build_phoenix.sh
+
+test-phoenix: $(BUILD_DIR)/.dir
+	$(CC) -std=c11 -Wall -Wextra -Werror -Iinclude src/algorithms/phoenix_sim.c test/phoenix_sim_test.c -lm -o $(BUILD_DIR)/phoenix_sim_test
+	$(BUILD_DIR)/phoenix_sim_test

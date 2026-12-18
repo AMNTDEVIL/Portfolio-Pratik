@@ -2,17 +2,23 @@
   --bg:#F4F7F6; --surface:#FFFFFF; --ink:#12201A; --muted:#546760; --line:#D9E2DE;
   --accent:#1F8F4E; --accent-ink:#FFFFFF; --warm:#E5483A; --spot:rgba(31,143,78,.10);
   --shadow:0 1px 2px rgba(18,32,26,.06),0 8px 24px rgba(18,32,26,.06);
+  --ocean-wash:rgba(244,247,246,.74);
   color-scheme:light;
 }
 :root[data-theme="dark"]{
   --bg:#0a0e17; --surface:#111721; --ink:#e8eef5; --muted:#7a8ca8; --line:#1f2a3d;
   --accent:#5aa3f5; --accent-ink:#06101e; --warm:#f0855e; --spot:rgba(90,163,245,.08);
   --shadow:0 1px 2px rgba(0,0,0,.5),0 10px 28px rgba(0,0,0,.45);
+  --ocean-wash:rgba(3,15,29,.38);
   color-scheme:dark;
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:72px}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.65 Manrope,system-ui,-apple-system,"Segoe UI",sans-serif;transition:background .3s,color .3s;-webkit-font-smoothing:antialiased}
+/* Static shared underwater backdrop, below the existing canvas and page content. */
+.ocean-page{isolation:isolate;--muted:#3f564d;--accent:#176c3b}
+:root[data-theme="dark"] .ocean-page{--muted:#b5cddd;--accent:#83c9ff}
+.ocean-page::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(var(--ocean-wash),var(--ocean-wash)),url("background/background_benchmark.png") center/cover no-repeat}
 #fx{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0}
 
 .mermaid-layer{position:fixed;inset:0;pointer-events:none;overflow:hidden;z-index:0;opacity:.5;filter:drop-shadow(0 10px 14px rgba(0,0,0,.28))}
